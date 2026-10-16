@@ -5,8 +5,12 @@ bead_cli:
 # no-placeholder stub scan, the crate graph, the license gate, and a redacted
 # working-tree secret scan. The runtime gate builds the release image and
 # proves zero-state bootstrap against the pinned MinIO reference profile.
+# The smoke derives its own build epoch: git in a checkout, the
+# export-subst-stamped .source-date-epoch file in a plain archive extraction
+# (the clean-gate mode, where no .git exists — a `$(git log ...)` command
+# substitution fails the whole command line there).
 gates:
   - type: command
     commands:
       - scripts/definition-of-done.sh --fast
-      - SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)" bash containers/agent-archivist/smoke.sh
+      - bash containers/agent-archivist/smoke.sh

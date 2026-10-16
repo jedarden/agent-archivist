@@ -1,0 +1,7 @@
+# The release-image smoke harness runs from a plain `git archive` extraction
+# (NEEDLE's clean gate, docs/notes/release-container.md Section 6) where no
+# .git exists to derive the build epoch from. export-subst stamps the commit
+# timestamp of the archived tree into this file at archive time; in a real
+# checkout the literal below is left unsubstituted and the harness derives
+# the epoch from git directly.
+containers/agent-archivist/.source-date-epoch export-subst

@@ -13,16 +13,18 @@
 # docs/notes/image-smoke.md.
 #
 # Invocation — the harness runs on the BuildKit CI host from the exact
-# committed tree. A checkout must be clean; an archive extraction receives
-# its source epoch explicitly (release-container.md Section 6):
+# committed tree. A checkout must be clean. The canonical invocation works
+# from a checkout and from a plain `git archive` extraction alike
+# (release-container.md Section 6):
 #
 #   D=$(mktemp -d) && git archive HEAD | tar -x -C "$D"
-#   SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD) \
-#     bash "$D/containers/agent-archivist/smoke.sh"
+#   bash "$D/containers/agent-archivist/smoke.sh"
 #
-# The extraction carries no .git, so the one build input the canonical
-# invocation cannot derive comes in through the environment:
-# SOURCE_DATE_EPOCH, the commit timestamp of the extracted tree.
+# The build epoch, SOURCE_DATE_EPOCH, comes from the environment when set,
+# else from git in a checkout, else from containers/agent-archivist/.source-date-epoch
+# — which .gitattributes export-subst stamps with the archived commit's
+# timestamp at archive time. An environment that can derive none of the
+# three fails the build stage instead of guessing.
 #
 # Prerequisites on the builder host: docker with BuildKit, curl, python3
 # (standard library only — the signing backend shims itself when the
@@ -32,6 +34,15 @@
 # pinned MinIO reference binaries (docs/notes/minio-reference-profile.md
 # Section 1); they are fetched once per work directory and SHA-256-verified
 # against the pins this script carries from that note.
+#
+# Daemon discovery: an invoking shell without DOCKER_HOST set (a non-login
+# gate shell) tries the standard user-session rootless socket before giving
+# up. On a rootless daemon the work directory is bind-mounted through a
+# user namespace in which the invoking user owns the mount as namespace
+# root, so the CLI and replica containers run as 0:0 — the numeric host
+# uid does not exist in the mount's mapping and could not write the work
+# directory at all (the uid-mapping failure mode behind the zero-state
+# bootstrap's first dead run).
 #
 # Secret hygiene: the run mints its own MinIO identity credentials into the
 # work directory, mode 600, never printed; the secret category's deny list
@@ -154,7 +165,20 @@ response_class() { # response-json ; the wire class it carries, if any
 
 echo "=== smoke: prerequisites (work dir $SMOKE_WORK_DIR)"
 require docker; require curl; require python3; require tar; require sha256sum; require openssl
-docker info >/dev/null 2>&1 || fail_stage "docker daemon unreachable"
+if ! docker info >/dev/null 2>&1; then
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
+    DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+    export DOCKER_HOST
+  fi
+  docker info >/dev/null 2>&1 || fail_stage "docker daemon unreachable (set DOCKER_HOST to a working daemon)"
+fi
+# The container-user mapping (see the invocation notes above): a rootless
+# daemon needs namespace root, a rootful one the numeric host identity.
+if docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q '"rootless"'; then
+  DOCKER_USER_ARGS=(--user 0:0)
+else
+  DOCKER_USER_ARGS=(--user "$(id -u):$(id -g)")
+fi
 mkdir -p "$SMOKE_WORK_DIR"/{bin,minio-data,creds,layers,layers-base,attempts,admin,client,records}
 chmod 700 "$SMOKE_WORK_DIR"
 
@@ -169,8 +193,15 @@ if [ "$SMOKE_SKIP_BUILD" != 1 ]; then
       SOURCE_DATE_EPOCH="$(git -C "$REPO_DIR" log -1 --format=%ct HEAD)"
       export SOURCE_DATE_EPOCH
     fi
+  elif [ -z "${SOURCE_DATE_EPOCH:-}" ] && [ -f "$SELF_DIR/.source-date-epoch" ]; then
+    SOURCE_DATE_EPOCH="$(cat "$SELF_DIR/.source-date-epoch")"
+    export SOURCE_DATE_EPOCH
   fi
-  : "${SOURCE_DATE_EPOCH:?set SOURCE_DATE_EPOCH to the commit timestamp of the extracted tree (git log -1 --format=%ct)}"
+  case "${SOURCE_DATE_EPOCH:-}" in
+    '' | *[!0-9]*)
+      fail_stage "no SOURCE_DATE_EPOCH: set it to the commit timestamp, or archive the tree with .gitattributes applied (export-subst)"
+      ;;
+  esac
   docker build --provenance=false --sbom=false \
     -f "$SELF_DIR/Dockerfile" \
     --build-arg AGENT_ARCHIVIST_VERSION="$SMOKE_VERSION" \
@@ -457,7 +488,7 @@ chmod 600 "$SMOKE_WORK_DIR/records/bootstrap-cli.env"
 run_archivist() { # output-file ; CLI args follow
   local output="$1"
   shift
-  docker run --rm --network host --user "$(id -u):$(id -g)" \
+  docker run --rm --network host "${DOCKER_USER_ARGS[@]}" \
     --mount "type=bind,src=$SMOKE_WORK_DIR,dst=$SMOKE_WORK_DIR" \
     --env-file "$SMOKE_WORK_DIR/records/bootstrap-cli.env" \
     "$SMOKE_IMAGE" --non-interactive --json "$@" \
@@ -547,7 +578,7 @@ start_replica() { # name port
   docker run -d --name "$name" \
     --network host \
     --cpus "$SMOKE_REPLICA_CPUS" --memory "$SMOKE_REPLICA_MEMORY" \
-    --user "$(id -u):$(id -g)" \
+    "${DOCKER_USER_ARGS[@]}" \
     --mount "type=bind,src=$SMOKE_WORK_DIR,dst=$SMOKE_WORK_DIR,readonly" \
     --env-file <(replica_env_file "$port") \
     "$SMOKE_IMAGE" serve >/dev/null
