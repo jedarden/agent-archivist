@@ -129,7 +129,19 @@ this gate.
 
 ## Automatic release transaction
 
-The main-push sensor invokes `agent-archivist-auto-release` in iad-ci. It
+> **CI host change (2026-12-07):** iad-ci, which ran this transaction, is
+> retired (unschedulable since 2026-11-30, hard stop 2026-12-08 17:00 CT);
+> nothing should depend on it. Release CI moves to the Argo Workflows `ci`
+> lane on ardenone-cluster (namespace `ci`; templates under
+> `declarative-config/k8s/ardenone-cluster/ci/`; trigger via
+> `argo-events/ci-generic-sensor.yml` and the Forgejo webhook
+> `https://webhooks-ardenone-cluster.ardenone.com/ci-push`). Per
+> `declarative-config/docs/spot-exit/ci-move-list.md` row 28 this family is
+> **NEEDS-PORT on ardenone-cluster**, tracked by `declarat-33d4f455`; until
+> it is ported, no automatic release runs. The contract below is what the
+> port must preserve.
+
+The main-push sensor invokes `agent-archivist-auto-release`. It
 reserves the next patch in a version-only main commit, preserving an explicit
 version increase, and runs the full existing CI on that exact candidate. A
 failed candidate can leave a reserved version on main; it creates no release
